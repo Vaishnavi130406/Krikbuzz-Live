@@ -90,7 +90,7 @@ const stopBallSimulator = startBallSimulator((ball) => {
       });
     }
 
-    // Gemini is optional and never blocks the simulator.
+    // Groq commentary is optional and never blocks the simulator.
     try {
       const aiCommentary = await generateBallCommentary(ball);
 

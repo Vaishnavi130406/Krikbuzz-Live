@@ -1,10 +1,11 @@
 
 import { pool } from "../db/pool.js";
+import { groqChatCompletion } from "./groqClient.js";
 import type { SimulatedBall } from "./ballSimulator.js";
 
 /**
  * Creates factual commentary locally for every delivery.
- * Does not depend on Gemini or network availability.
+ * Uses deterministic local commentary as a fallback when Groq is unavailable.
  */
 export function buildBallCommentary(ball: SimulatedBall): string {
   const delivery = `${ball.overNumber + 1}.${ball.ballInOver}`;
@@ -38,18 +39,57 @@ export function buildBallCommentary(ball: SimulatedBall): string {
 }
 
 /**
- * Generates optional AI commentary.
- * Optional external commentary is disabled; local commentary is used.
- * Returns null when throttled or rate-limited.
+ * Generates optional AI commentary using verified delivery data only.
+ * Returns null when Groq is unavailable or returns unusable content.
  */
 export async function generateBallCommentary(
-  _ball: SimulatedBall
+  ball: SimulatedBall
 ): Promise<string | null> {
-  // Local baseline commentary is already broadcast by the simulator.
-  // No external AI request is made.
-  return null;
-}
+  try {
+    const response = await groqChatCompletion(
+      [
+        {
+          role: "system",
+          content: [
+            "You write concise live-cricket ball commentary.",
+            "Use only the supplied delivery data.",
+            "Never invent player names, teams, shots, field positions, or match situations.",
+            "Mention the wicket only when wicket is true.",
+            "Distinguish batter runs from extras.",
+            "Return one natural commentary sentence, maximum 200 characters.",
+            "Return commentary only, without quotation marks or labels."
+          ].join(" ")
+        },
+        {
+          role: "user",
+          content: JSON.stringify({
+            innings: ball.inningsNumber,
+            over: ball.overNumber + 1,
+            delivery: ball.ballInOver,
+            legalDelivery: ball.legalDelivery,
+            batterRuns: ball.batterRuns,
+            extras: ball.extras,
+            totalRuns: ball.totalRuns,
+            wicket: ball.wicket,
+            extraKind: ball.extraKind,
+            dismissalKind: ball.dismissalKind
+          })
+        }
+      ],
+      100
+    );
 
+    const commentary = response.trim();
+
+    if (!commentary || /[\r\n]/.test(commentary)) {
+      return null;
+    }
+
+    return commentary.slice(0, 200);
+  } catch {
+    return null;
+  }
+}
 /**
  * Answers questions using persisted match information.
  * Returns null when the requested match does not exist.
@@ -310,6 +350,44 @@ export async function answerMatchQuestion(
     return "Individual batter statistics are not available in the current match data.";
   }
 
-  // Answer only from persisted match data; no external AI request.
-  return fallbackAnswer();
+  // Keep the deterministic answer as the factual gate.
+  const groundedAnswer = fallbackAnswer();
+
+  if (
+    groundedAnswer === unavailable ||
+    groundedAnswer === "Current innings information is not available in the match database."
+  ) {
+    return groundedAnswer;
+  }
+
+  // Groq can improve wording but cannot introduce unsupported facts.
+  try {
+    const aiAnswer = await groqChatCompletion(
+      [
+        {
+          role: "system",
+          content: [
+            "You answer questions about a live cricket match.",
+            "Rephrase the verified answer only.",
+            "Treat verifiedAnswer as the complete and exclusive source of facts.",
+            "Do not use outside knowledge or infer, add, remove, or change any factual detail.",
+            "If you cannot preserve its meaning exactly, return it unchanged.",
+            "Return only the revised answer."
+          ].join(" ")
+        },
+        {
+          role: "user",
+          content: JSON.stringify({
+            question,
+            verifiedAnswer: groundedAnswer
+          })
+        }
+      ],
+      120
+    );
+
+    return aiAnswer.slice(0, 500);
+  } catch {
+    return groundedAnswer;
+  }
 }

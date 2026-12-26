@@ -2,7 +2,7 @@ import { Router } from "express";
 import { pool } from "../db/pool.js";
 import { requireAuth } from "../middleware/auth.js";
 import {
-  GeminiModerationError,
+  GroqModerationError,
   moderateChatMessage
 } from "../services/chatModeration.js";
 import { broadcastChatMessage } from "../services/liveHub.js";
@@ -163,17 +163,13 @@ router.post("/:id/chat", requireAuth, async (req, res) => {
     try {
       moderation = await moderateChatMessage(text);
     } catch (error) {
-      if (error instanceof GeminiModerationError) {
-        console.error("Chat moderation unavailable:", {
-          httpStatus: error.httpStatus,
-          providerCode: error.providerCode,
-          providerStatus: error.providerStatus,
-          retryAfterMs: error.retryAfterMs,
-          attempts: error.attempts,
-          safeMessage: error.safeMessage
+      if (error instanceof GroqModerationError) {
+        console.error("Groq chat moderation unavailable:", {
+          errorClass: error.name,
+          message: error.message
         });
       } else {
-        console.error("Chat moderation unavailable:", {
+        console.error("Groq chat moderation unavailable:", {
           errorClass:
             error instanceof Error ? error.name : "UnknownError"
         });

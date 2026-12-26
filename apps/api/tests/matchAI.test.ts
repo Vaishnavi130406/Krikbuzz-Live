@@ -1,5 +1,5 @@
-﻿import { describe, expect, it } from "vitest";
-import { buildBallCommentary } from "../src/services/matchAI.js";
+import { describe, expect, it } from "vitest";
+import { buildBallCommentary, generateBallCommentary } from "../src/services/matchAI.js";
 import {
   calculateMatchResult,
   createOutcome,
@@ -146,5 +146,183 @@ describe("buildBallCommentary", () => {
     );
 
     expect(result).toContain("10.4");
+  });
+});
+
+
+import { afterEach, vi } from "vitest";
+
+const { queryMock, groqMock } = vi.hoisted(() => ({
+  queryMock: vi.fn(),
+  groqMock: vi.fn()
+}));
+
+vi.mock("../src/db/pool.js", () => ({
+  pool: { query: queryMock }
+}));
+
+vi.mock("../src/services/groqClient.js", () => ({
+  groqChatCompletion: groqMock
+}));
+
+import { answerMatchQuestion } from "../src/services/matchAI.js";
+
+describe("Groq-backed Ask Match", () => {
+  afterEach(() => {
+    queryMock.mockReset();
+    groqMock.mockReset();
+  });
+
+  function setupMatchQueries() {
+    queryMock
+      .mockResolvedValueOnce({
+        rows: [{
+          id: "demo",
+          home_team: "Mumbai Meteors",
+          away_team: "Delhi Dynamos",
+          status: "live",
+          current_innings: 1
+        }]
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          innings_number: 1,
+          batting_team: "Mumbai Meteors",
+          total_runs: 42,
+          wickets: 2,
+          legal_balls: 30,
+          striker_id: 1,
+          non_striker_id: 2,
+          current_bowler_id: 3
+        }]
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [
+          { id: 1, player_name: "Batter One" },
+          { id: 2, player_name: "Batter Two" },
+          { id: 3, player_name: "Bowler One" }
+        ]
+      })
+      .mockResolvedValueOnce({ rows: [] });
+  }
+
+  it("uses Groq for a supported score question", async () => {
+    setupMatchQueries();
+    groqMock.mockResolvedValue("Mumbai Meteors are 42/2 after 5.0 overs.");
+
+    const answer = await answerMatchQuestion("demo", "What is the current score?");
+
+    expect(answer).toBe("Mumbai Meteors are 42/2 after 5.0 overs.");
+    expect(groqMock).toHaveBeenCalledOnce();
+
+    const messages = groqMock.mock.calls[0][0];
+    const suppliedData = JSON.parse(messages[1].content);
+
+    expect(suppliedData).toHaveProperty("question");
+    expect(suppliedData).toHaveProperty("verifiedAnswer");
+    expect(suppliedData).not.toHaveProperty("matchContext");
+    expect(messages[0].content).toContain("Rephrase the verified answer only.");
+  });
+
+  it("does not call Groq for an unsupported question", async () => {
+    setupMatchQueries();
+
+    const answer = await answerMatchQuestion("demo", "What will happen tomorrow?");
+
+    expect(answer).toBe(
+      "I can't verify that information from the recorded match data."
+    );
+    expect(groqMock).not.toHaveBeenCalled();
+  });
+
+  it("returns the deterministic answer if Groq fails", async () => {
+    setupMatchQueries();
+    groqMock.mockRejectedValue(new Error("Provider unavailable"));
+
+    const answer = await answerMatchQuestion("demo", "What is the current score?");
+
+    expect(answer).toBe(
+      "Mumbai Meteors are 42/2 after 5.0 overs in innings 1."
+    );
+  });
+
+  it("refuses unavailable batter statistics without calling Groq", async () => {
+    setupMatchQueries();
+
+    const answer = await answerMatchQuestion("demo", "Who is the top scorer?");
+
+    expect(answer).toBe(
+      "Individual batter statistics are not available in the current match data."
+    );
+    expect(groqMock).not.toHaveBeenCalled();
+  });
+
+  it("returns null for a missing match", async () => {
+    queryMock.mockResolvedValueOnce({ rows: [] });
+
+    const answer = await answerMatchQuestion("missing", "What is the score?");
+
+    expect(answer).toBeNull();
+    expect(groqMock).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("Groq ball commentary", () => {
+  afterEach(() => {
+    groqMock.mockReset();
+  });
+
+  it("generates commentary from verified delivery data", async () => {
+    groqMock.mockResolvedValue("A boundary! Four runs from the delivery.");
+
+    const ball = makeBall({
+      overNumber: 2,
+      ballInOver: 3,
+      batterRuns: 4,
+      totalRuns: 4
+    });
+
+    const result = await generateBallCommentary(ball);
+
+    expect(result).toBe("A boundary! Four runs from the delivery.");
+    expect(groqMock).toHaveBeenCalledOnce();
+
+    const messages = groqMock.mock.calls[0][0];
+    const suppliedData = JSON.parse(messages[1].content);
+
+    expect(suppliedData).toMatchObject({
+      innings: 1,
+      over: 3,
+      delivery: 3,
+      batterRuns: 4,
+      totalRuns: 4,
+      wicket: false
+    });
+  });
+
+  it("returns null when Groq returns empty commentary", async () => {
+    groqMock.mockResolvedValue("   ");
+
+    const result = await generateBallCommentary(makeBall());
+
+    expect(result).toBeNull();
+  });
+
+  it("rejects multiline commentary", async () => {
+    groqMock.mockResolvedValue("A boundary!\nUnsupported extra claim.");
+
+    const result = await generateBallCommentary(makeBall());
+
+    expect(result).toBeNull();
+  });
+
+  it("returns null when Groq is unavailable", async () => {
+    groqMock.mockRejectedValue(new Error("Provider unavailable"));
+
+    const result = await generateBallCommentary(makeBall());
+
+    expect(result).toBeNull();
   });
 });
