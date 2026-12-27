@@ -46,6 +46,73 @@ describe("Groq-backed chat moderation", () => {
     ).resolves.toMatchObject({ allowed: true });
   });
 
+  it.each([
+    "What a brilliant six!",
+    "That was a terrible bowling spell.",
+    "The umpire made a poor call in that over.",
+    "Nice shot, classic cricket banter!"
+  ])("uses a safe local decision for ordinary cricket chat on HTTP 429: %s", async (message) => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    const fetchMock = mockGroqResponse("quota exhausted", 429);
+
+    await expect(moderateChatMessage(message)).resolves.toMatchObject({
+      allowed: true,
+      reason: "Allowed"
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("rejects targeted harassment during quota exhaustion", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    const fetchMock = mockGroqResponse("quota exhausted", 429);
+
+    await expect(
+      moderateChatMessage("That bowler is a useless loser")
+    ).resolves.toMatchObject({
+      allowed: false,
+      reason: "Needs review"
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "I hope you get hurt after the match.",
+    "People from that group should be killed after the match."
+  ])("rejects violent or hateful targeting even with cricket context on HTTP 429: %s", async (message) => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    const fetchMock = mockGroqResponse("quota exhausted", 429);
+
+    await expect(moderateChatMessage(message)).resolves.toMatchObject({
+      allowed: false,
+      reason: "Needs review"
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "I will kill you",
+    "You are an idiot",
+    "All members of that group should die"
+  ])("preserves immediate threat and hateful-targeting blocks while quota is exhausted: %s", async (message) => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      moderateChatMessage(message)
+    ).resolves.toMatchObject({ allowed: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous messages for review during quota exhaustion", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    mockGroqResponse("quota exhausted", 429);
+
+    await expect(
+      moderateChatMessage("I know what you did")
+    ).resolves.toMatchObject({ allowed: false, reason: "Needs review" });
+  });
+
   it("rejects AI-classified abusive content", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-key");
     mockGroqResponse(
@@ -103,6 +170,15 @@ describe("Groq-backed chat moderation", () => {
   it("fails closed when Groq returns invalid JSON", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-key");
     mockGroqResponse("not valid JSON");
+
+    await expect(
+      moderateChatMessage("A normal cricket message")
+    ).rejects.toThrow("AI moderation returned an invalid result.");
+  });
+
+  it("fails closed when Groq returns valid JSON with an invalid moderation shape", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    mockGroqResponse('{"allowed":"yes","reason":true}');
 
     await expect(
       moderateChatMessage("A normal cricket message")

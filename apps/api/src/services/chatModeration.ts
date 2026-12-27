@@ -44,6 +44,32 @@ const BLOCK_RULES: Array<{ pattern: RegExp; reason: string }> = [
   }
 ];
 
+// Used only when Groq returns HTTP 429. Keep the allow path tied to an
+// unmistakable cricket context; messages outside it need human/AI review.
+const CRICKET_CONTEXT = /\b(?:cricket|match|innings|over|bowling|bowler|batter|batsman|batswoman|wicket|run|runs|four|six|boundary|umpire|captain|fielding|fielder|score|scoring|batting|shot|delivery|duck|century|strike rate|powerplay|test|odi|t20)\b/i;
+const SUSPICIOUS_TARGETING = /\b(?:you|your|you're|you are|idiot|moron|imbecile|dumbass|scumbag|worthless|useless|stupid|loser|clown|trash|bastard|slur)\b/i;
+const QUOTA_BLOCK_RULES = [
+  /\b(?:you should be killed|i hope you (?:die|get hurt)|i am going to (?:kill|hurt|attack) you|i will make you suffer)\b/i,
+  /\b(?:cut yourself|end your life|you should kill yourself|you should hurt yourself)\b/i,
+  /\b(?:people|members) from (?:that group|those people) should (?:be killed|die|be hurt|be driven out)\b/i,
+  /\b(?:deserves? to be harassed|harass (?:them|him|her|that player) nonstop|make their life hell)\b/i
+];
+
+function classifyQuotaFallback(message: string): ModerationResult {
+  if (
+    SUSPICIOUS_TARGETING.test(message) ||
+    QUOTA_BLOCK_RULES.some((pattern) => pattern.test(message))
+  ) {
+    return { allowed: false, reason: "Needs review" };
+  }
+
+  if (CRICKET_CONTEXT.test(message)) {
+    return { allowed: true, reason: "Allowed" };
+  }
+
+  return { allowed: false, reason: "Needs review" };
+}
+
 export async function moderateChatMessage(
   message: string
 ): Promise<ModerationResult> {
@@ -96,6 +122,10 @@ export async function moderateChatMessage(
       reason: parsed.reason.slice(0, 120)
     };
   } catch (error) {
+    if (error instanceof GroqRequestError && error.status === 429) {
+      return classifyQuotaFallback(normalized);
+    }
+
     throw new GroqModerationError(
       error instanceof GroqRequestError
         ? error.message
