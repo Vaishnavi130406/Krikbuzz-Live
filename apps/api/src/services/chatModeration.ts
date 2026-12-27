@@ -98,7 +98,7 @@ export async function moderateChatMessage(
   } catch (error) {
     throw new GroqModerationError(
       error instanceof GroqRequestError
-        ? "AI moderation provider unavailable."
+        ? error.message
         : "AI moderation returned an invalid result."
     );
   }

@@ -97,7 +97,7 @@ describe("Groq-backed chat moderation", () => {
 
     await expect(
       moderateChatMessage("A normal cricket message")
-    ).rejects.toThrow("AI moderation provider unavailable.");
+    ).rejects.toThrow("Groq request failed or timed out.");
   });
 
   it("fails closed when Groq returns invalid JSON", async () => {
