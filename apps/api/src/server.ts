@@ -90,6 +90,11 @@ const stopBallSimulator = startBallSimulator((ball) => {
       });
     }
 
+    // Use Groq only for significant deliveries.
+    if (!ball.wicket && ball.batterRuns !== 4 && ball.batterRuns !== 6) {
+      return;
+    }
+
     // Groq commentary is optional and never blocks the simulator.
     try {
       const aiCommentary = await generateBallCommentary(ball);
