@@ -1,3 +1,4 @@
+
 type GroqMessage = {
   role: "system" | "user";
   content: string;
@@ -63,8 +64,41 @@ export async function groqChatCompletion(
   }
 
   if (!response.ok) {
+    const diagnosticHeaders = [
+      "x-ratelimit-limit-requests",
+      "x-ratelimit-remaining-requests",
+      "x-ratelimit-reset-requests",
+      "x-ratelimit-limit-tokens",
+      "x-ratelimit-remaining-tokens",
+      "x-ratelimit-reset-tokens",
+      "retry-after"
+    ];
+
+    const rateLimits = Object.fromEntries(
+      diagnosticHeaders
+        .map((name) => [name, response.headers.get(name)])
+        .filter((entry) => entry[1] !== null)
+    );
+
+    let providerError = "No response body";
+
+    try {
+      const body = await response.json() as {
+        error?: { message?: string; code?: string; type?: string };
+      };
+
+      providerError = JSON.stringify({
+        message: body.error?.message?.slice(0, 300),
+        code: body.error?.code,
+        type: body.error?.type
+      });
+    } catch {
+      // Do not log an unparsed provider response.
+    }
+
     throw new GroqRequestError(
-      `Groq returned HTTP ${response.status}.`,
+      `Groq HTTP ${response.status}; model=${model}; ` +
+      `provider=${providerError}; rateLimits=${JSON.stringify(rateLimits)}`,
       response.status
     );
   }
