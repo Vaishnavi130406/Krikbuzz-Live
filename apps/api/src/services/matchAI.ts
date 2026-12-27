@@ -2,6 +2,7 @@
 import { pool } from "../db/pool.js";
 import { groqChatCompletion } from "./groqClient.js";
 import type { SimulatedBall } from "./ballSimulator.js";
+import { getMatchScorecard } from "./cricketStats.js";
 
 /**
  * Creates factual commentary locally for every delivery.
@@ -90,6 +91,7 @@ export async function generateBallCommentary(
     return null;
   }
 }
+
 /**
  * Answers questions using persisted match information.
  * Returns null when the requested match does not exist.
@@ -211,6 +213,97 @@ export async function answerMatchQuestion(
   const unavailable =
     "I can't verify that information from the recorded match data.";
 
+  const isSummaryQuestion =
+    /summarize|summary|innings summary/.test(normalizedQuestion);
+
+  // Fetch the complete persisted scorecard only for summary questions.
+  const scorecard = isSummaryQuestion
+    ? await getMatchScorecard(matchId).catch(() => null)
+    : null;
+
+  const summaryInnings = scorecard?.innings.find(
+    (innings) =>
+      innings.inningsNumber === Number(match.current_innings)
+  );
+
+  /**
+   * Builds a factual innings recap using persisted scorecard statistics.
+   * Missing player data is explicitly identified rather than invented.
+   */
+  const buildInningsSummary = (): string | null => {
+    if (!summaryInnings) {
+      return null;
+    }
+
+    const innings = summaryInnings;
+
+    const sections = [
+      `${innings.battingTeam}: ${innings.runs}/${innings.wickets} after ${innings.overs} overs (run rate ${innings.runRate.toFixed(2)}).`
+    ];
+
+    if (innings.playerDataAvailable) {
+      const batters = [...innings.batting]
+        .sort((a, b) => b.runs - a.runs)
+        .slice(0, 3);
+
+      if (batters.length > 0) {
+        sections.push(
+          `Batting: ${batters.map((batter) =>
+            `${batter.playerName} ${batter.runs} off ${batter.ballsFaced} balls (${batter.fours} fours, ${batter.sixes} sixes, SR ${batter.strikeRate.toFixed(2)})`
+          ).join("; ")}.`
+        );
+      }
+
+      const bowlers = [...innings.bowling]
+        .sort((a, b) =>
+          b.wickets - a.wickets ||
+          a.runsConceded - b.runsConceded
+        )
+        .slice(0, 3);
+
+      if (bowlers.length > 0) {
+        sections.push(
+          `Bowling: ${bowlers.map((bowler) =>
+            `${bowler.playerName} ${bowler.overs} overs, ${bowler.runsConceded} runs, ${bowler.wickets} wickets (economy ${bowler.economy.toFixed(2)})`
+          ).join("; ")}.`
+        );
+      }
+
+      const partnership =
+        innings.partnerships[innings.partnerships.length - 1];
+
+      if (partnership) {
+        sections.push(
+          `Latest partnership: ${partnership.playerNames.join(" and ")} added ${partnership.runs} runs from ${partnership.balls} legal balls.`
+        );
+      }
+    } else {
+      sections.push(
+        "Individual batting and bowling statistics are unavailable in the recorded deliveries."
+      );
+    }
+
+    const extras = innings.extras;
+
+    sections.push(
+      `Extras: ${extras.total} (byes ${extras.byes}, leg-byes ${extras.legByes}, wides ${extras.wides}, no-balls ${extras.noBalls}, penalty ${extras.penaltyRuns}${extras.unavailable > 0 ? `, unclassified ${extras.unavailable}` : ""}).`
+    );
+
+    if (innings.fallOfWickets.length > 0) {
+      sections.push(
+        `Fall of wickets: ${innings.fallOfWickets.map((wicket) =>
+          `${wicket.playerName} ${wicket.score}/${wicket.wickets} at ${wicket.over}`
+        ).join("; ")}.`
+      );
+    } else {
+      sections.push(
+        "No wickets are recorded in the fall-of-wickets data."
+      );
+    }
+
+    return sections.join("\n");
+  };
+
   const fallbackAnswer = (): string => {
     if (!currentInnings) {
       return "Current innings information is not available in the match database.";
@@ -230,15 +323,19 @@ export async function answerMatchQuestion(
     const strikerName = currentInnings.striker_id === null
       ? null
       : playersById.get(Number(currentInnings.striker_id)) ?? null;
+
     const nonStrikerName = currentInnings.non_striker_id === null
       ? null
       : playersById.get(Number(currentInnings.non_striker_id)) ?? null;
+
     const bowlerName = currentInnings.current_bowler_id === null
       ? null
       : playersById.get(Number(currentInnings.current_bowler_id)) ?? null;
+
     const currentOverNumber = legalBalls > 0
       ? Math.floor((legalBalls - 1) / 6)
       : 0;
+
     const lastOver = context.recentDeliveries
       .filter((delivery) => delivery.overNumber === currentOverNumber)
       .reverse();
@@ -261,6 +358,7 @@ export async function answerMatchQuestion(
 
     if (/who is batting|batting team|which team is batting/.test(normalizedQuestion)) {
       const batters = [strikerName, nonStrikerName].filter(Boolean);
+
       return batters.length > 0
         ? `${currentInnings.batting_team} are batting. At the crease: ${batters.join(" and ")}.`
         : `${currentInnings.batting_team} are currently batting. Current batter identities are unavailable.`;
@@ -303,10 +401,11 @@ export async function answerMatchQuestion(
       ).join("; ") + ".";
     }
 
-    if (/summarize|summary|innings summary/.test(normalizedQuestion)) {
+    if (isSummaryQuestion) {
       const batterSummary = [strikerName, nonStrikerName]
         .filter(Boolean)
         .join(" and ");
+
       return `${currentInnings.batting_team} are ${runs}/${wickets} after ${overs} overs. Run rate ${runRate}.${batterSummary ? ` At the crease: ${batterSummary}.` : ""}${bowlerName ? ` Current bowler: ${bowlerName}.` : ""}`;
     }
 
@@ -350,8 +449,11 @@ export async function answerMatchQuestion(
     return "Individual batter statistics are not available in the current match data.";
   }
 
-  // Keep the deterministic answer as the factual gate.
-  const groundedAnswer = fallbackAnswer();
+  // Use the detailed scorecard summary when available.
+  // Retain the original deterministic answer as a fallback.
+  const groundedAnswer = isSummaryQuestion
+    ? buildInningsSummary() ?? fallbackAnswer()
+    : fallbackAnswer();
 
   if (
     groundedAnswer === unavailable ||
@@ -360,7 +462,7 @@ export async function answerMatchQuestion(
     return groundedAnswer;
   }
 
-  // Groq can improve wording but cannot introduce unsupported facts.
+  // Groq improves the wording but cannot introduce unsupported facts.
   try {
     const aiAnswer = await groqChatCompletion(
       [
@@ -368,10 +470,12 @@ export async function answerMatchQuestion(
           role: "system",
           content: [
             "You answer questions about a live cricket match.",
-            "Rephrase the verified answer only.",
+            "Rewrite the verified answer as clear, readable cricket commentary.",
             "Treat verifiedAnswer as the complete and exclusive source of facts.",
-            "Do not use outside knowledge or infer, add, remove, or change any factual detail.",
-            "If you cannot preserve its meaning exactly, return it unchanged.",
+            "Preserve every statistic, name, score, and qualification accurately.",
+            "Do not use outside knowledge or invent events, trends, momentum, or explanations.",
+            "Do not omit important statistics from a detailed innings summary.",
+            "If you cannot preserve the meaning exactly, return the verified answer unchanged.",
             "Return only the revised answer."
           ].join(" ")
         },
@@ -383,10 +487,14 @@ export async function answerMatchQuestion(
           })
         }
       ],
-      120
+      500
     );
 
-    return aiAnswer.slice(0, 500);
+    const cleanedAnswer = aiAnswer.trim();
+
+    return cleanedAnswer
+      ? cleanedAnswer.slice(0, 3000)
+      : groundedAnswer;
   } catch {
     return groundedAnswer;
   }

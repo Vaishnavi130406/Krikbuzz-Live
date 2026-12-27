@@ -222,7 +222,9 @@ describe("Groq-backed Ask Match", () => {
     expect(suppliedData).toHaveProperty("question");
     expect(suppliedData).toHaveProperty("verifiedAnswer");
     expect(suppliedData).not.toHaveProperty("matchContext");
-    expect(messages[0].content).toContain("Rephrase the verified answer only.");
+    expect(messages[0].content).toContain(
+  "Treat verifiedAnswer as the complete and exclusive source of facts."
+);
   });
 
   it("does not call Groq for an unsupported question", async () => {
@@ -265,6 +267,17 @@ describe("Groq-backed Ask Match", () => {
 
     expect(answer).toBeNull();
     expect(groqMock).not.toHaveBeenCalled();
+  });
+
+  it("uses the deterministic fallback when scorecard retrieval fails", async () => {
+    setupMatchQueries();
+    queryMock.mockRejectedValueOnce(new Error("Scorecard unavailable"));
+
+    const answer = await answerMatchQuestion("demo", "Summarize the innings");
+
+    expect(answer).toContain("Mumbai Meteors are 42/2 after 5.0 overs.");
+    expect(answer).toContain("Run rate 8.40.");
+    expect(groqMock).toHaveBeenCalledOnce();
   });
 });
 
